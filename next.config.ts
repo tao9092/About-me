@@ -48,6 +48,9 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  experimental: {
+    agentUpgrade: "security",
+  },
   // The list pages are static; a search on one (?q=) renders per request at
   // /search/<section>, with the visitor's URL unchanged.
   async rewrites() {
