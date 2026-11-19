@@ -54,7 +54,7 @@ export default async function Home() {
       publicStats(),
       listContent("competitions", { limit: 100 }),
       listContent("projects", { limit: 100 }),
-      listContent("skills", { limit: 40 }),
+      listContent("skills", { limit: 100 }),
     ]);
   const metrics = [
     { label: "Competitions", value: stats.competitions, href: "/competitions" },

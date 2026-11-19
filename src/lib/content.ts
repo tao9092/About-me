@@ -28,7 +28,7 @@ export async function listContent(table: EntityTable, options: { admin?: boolean
     return rows.filter(row => !options.q || String(row.title_en).toLowerCase().includes(options.q.toLowerCase()));
   }
   const supabase = options.admin ? await createClient() : createPublicClient();
-  let query = supabase.from(table).select("*").order("sort_order").order("updated_at", { ascending:false }).limit(options.limit ?? 50);
+  let query = supabase.from(table).select("*").order("sort_order").order("updated_at", { ascending:false }).limit(options.limit ?? 100);
   if (!options.admin) query = query.eq("status","published").eq("visibility","public");
   else if (options.archived) query = query.eq("status","archived");
   else query = query.neq("status","archived");
@@ -38,13 +38,13 @@ export async function listContent(table: EntityTable, options: { admin?: boolean
   const rows = data as Array<Record<string, unknown>>;
   if (table !== "projects" || options.admin) return rows;
   // Private projects are listed by their teaser too (project_teasers).
-  let teasers = supabase.from("project_teasers").select("*").limit(options.limit ?? 50);
+  let teasers = supabase.from("project_teasers").select("*").limit(options.limit ?? 100);
   if (options.q) teasers = teasers.or(`title_en.ilike.%${options.q.replace(/[%_,()]/g, "")}%,title_zh.ilike.%${options.q.replace(/[%_,()]/g, "")}%`);
   const { data: locked, error: lockedError } = await teasers;
   if (lockedError && lockedError.code !== MISSING) throw lockedError;
   return [...rows, ...((locked ?? []) as Array<Record<string, unknown>>)]
     .sort((a, b) => Number(a.sort_order) - Number(b.sort_order) || String(b.updated_at).localeCompare(String(a.updated_at)))
-    .slice(0, options.limit ?? 50);
+    .slice(0, options.limit ?? 100);
 }
 
 /** Public image URLs for files by id: only published public files in the public bucket. */
