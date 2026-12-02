@@ -9,6 +9,7 @@ import {
   Trophy,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { soundEnabled } from "@/components/route-sfx";
 
 type Metric = {
   label: string;
@@ -51,6 +52,10 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
   const [isDragging, setIsDragging] = useState(false);
   // Restarts the carousel's animation after it has come to rest.
   const wakeRef = useRef<() => void>(() => undefined);
+  // Whether the carousel's animation is running (it isn't at rest).
+  const runningRef = useRef<() => boolean>(() => false);
+  // Where the ring stood when the current touch began.
+  const dragFrom = useRef(0);
   // The ring of cards: "is-moving" while it turns (fixes.css, "Carousel cards").
   const ring = useRef<HTMLDivElement>(null);
 
@@ -164,12 +169,22 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
       animationFrame.current = requestAnimationFrame(animate);
     };
     wakeRef.current = wake;
+    runningRef.current = () => running;
     wake();
-    window.addEventListener("resize", wake);
+    // The ring's layout follows the window's width only (spread): a phone's
+    // address bar showing or hiding as the page scrolls changes its height, which
+    // mustn't wake the ring and make its cards layers again.
+    let width = window.innerWidth;
+    const resized = () => {
+      if (window.innerWidth === width) return;
+      width = window.innerWidth;
+      wake();
+    };
+    window.addEventListener("resize", resized);
     return () => {
       running = false;
       window.clearTimeout(settle);
-      window.removeEventListener("resize", wake);
+      window.removeEventListener("resize", resized);
       if (animationFrame.current) cancelAnimationFrame(animationFrame.current);
       if (waveTimer.current) clearTimeout(waveTimer.current);
     };
@@ -202,6 +217,8 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
   }
 
   function playCardTone(index: number, volume = 0.11) {
+    // The nav's sound switch silences the cards too.
+    if (!soundEnabled()) return;
     const context = getAudioContext();
     if (!context) return;
     const now = context.currentTime;
@@ -254,7 +271,7 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
 
   function startDrag(event: React.PointerEvent<HTMLDivElement>) {
     hasInteracted.current = true;
-    getAudioContext();
+    if (soundEnabled()) getAudioContext();
     dragging.current = true;
     setIsDragging(true);
     moved.current = false;
@@ -266,7 +283,10 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
       time: event.timeStamp,
     };
     velocity.current = 0;
-    wakeRef.current();
+    dragFrom.current = rotation.current;
+    // The ring wakes only once the finger moves sideways (moveCarousel): a touch
+    // that scrolls the page or taps a card leaves it at rest, so its cards don't
+    // become layers (fixes.css, "Carousel cards") under every swipe down the page.
   }
 
   function moveCarousel(event: React.PointerEvent<HTMLDivElement>) {
@@ -275,6 +295,7 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
     const deltaTime = Math.max(1, event.timeStamp - pointer.current.time);
     if (Math.abs(event.clientX - pointer.current.startX) > 4) {
       moved.current = true;
+      wakeRef.current();
       if (!event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.setPointerCapture(event.pointerId);
       }
@@ -294,7 +315,11 @@ export function MusicalMetrics({ metrics }: { metrics: Metric[] }) {
     dragging.current = false;
     setIsDragging(false);
     pointer.current.id = -1;
-    if (Math.abs(velocity.current) < 0.8) {
+    if (!moved.current && !runningRef.current()) {
+      // It never woke: drop the few pixels of sideways jitter it took in.
+      rotation.current = dragFrom.current;
+      velocity.current = 0;
+    } else if (Math.abs(velocity.current) < 0.8) {
       velocity.current = 0;
       snapTarget.current = Math.round(rotation.current / STEP) * STEP;
     }

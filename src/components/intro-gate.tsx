@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { introTasksDone } from "@/components/intro-ready";
-import { warmShutters } from "@/components/route-transition";
-import { ambienceUnlocked, playOpening, prepareSound, setSoundEnabled, soundEnabled, subscribeSound } from "@/components/route-sfx";
+import { holdShutterWarm, warmShutters } from "@/components/route-transition";
+import { ambienceUnlocked, OPENING_MS, playOpening, prepareSound, setSoundEnabled, soundEnabled, subscribeSound } from "@/components/route-sfx";
 
 const subscribeNothing = () => () => {};
 // A slow phone or network still gets its Enter button after this long.
@@ -20,11 +20,14 @@ const pageLoaded = () =>
  * and its score then start together. Coming back to the page once sound is
  * allowed, it opens at once. Skipped, like the opening, for reduced motion.
  *
- * While it shows it readies what the opening and the first shutters would
- * otherwise make on their first frames, which made a phone's first visit
- * stutter: the fonts and images, the opening's sound and its long reverb, every
- * shutter's sprites and shaders, and the star sky's layers (intro-ready.ts).
- * Enter appears once all of that is done, or after MAX_LOADING_MS. */
+ * While it shows it readies what the opening would otherwise make on its first
+ * frames, which made a phone's first visit stutter: the fonts and images, the
+ * opening's sound and its long reverb, and the star sky's layers
+ * (intro-ready.ts). Enter appears once that is done, or after MAX_LOADING_MS.
+ * Enter also waits for the shutters' shaders and sprites (warmShutters), which
+ * would otherwise be built while the opening plays and take the GPU from it;
+ * if Enter comes first (MAX_LOADING_MS), the rest pauses through the opening
+ * (holdShutterWarm). */
 export function IntroGate() {
   const [entered, setEntered] = useState(false);
   const [ready, setReady] = useState(false);
@@ -50,7 +53,7 @@ export function IntroGate() {
       await pageLoaded();
       // Every part of the page has mounted and registered its work by now.
       await new Promise((resolve) => window.setTimeout(resolve, 0));
-      await Promise.all([document.fonts?.ready, prepareSound(), warmShutters(), introTasksDone()]);
+      await Promise.all([document.fonts?.ready, prepareSound(), warmShutters(true), introTasksDone()]);
     })()
       .catch(() => undefined)
       .then(open);
@@ -67,6 +70,7 @@ export function IntroGate() {
   function enter(withSound: boolean) {
     if (!ready) return;
     if (!withSound) setSoundEnabled(false);
+    holdShutterWarm(OPENING_MS);
     playOpening();
     setEntered(true);
   }

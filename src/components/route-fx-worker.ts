@@ -13,19 +13,26 @@ export type ShutterMessage =
   | { type: "stop" }
   | { type: "warm"; size: ShutterSize }
   // The visitor scrolled, tapped or typed: warming waits for them to pause.
-  | { type: "activity" };
+  | { type: "activity" }
+  // The home opening is playing: warming waits until it is over.
+  | { type: "hold"; ms: number }
+  // Nothing on the page moves or listens yet (the home intro gate shows): warm
+  // without pausing between effects, until the visitor acts.
+  | { type: "hurry" };
 
 let canvas: OffscreenCanvas | null = null;
 let current: ShutterControl | null = null;
 let warming: Promise<void> | null = null;
 let lastActivity = -Infinity;
+let holdUntil = -Infinity;
+let hurry = false;
 const QUIET_MS = 1200;
 // An effect warms only while no shutter plays and the visitor has been still a
 // moment: warming takes the GPU briefly, which would catch a scroll or a tap.
 const quietTurn = () =>
   new Promise<void>((resolve) => {
-    const check = () => (current === null && performance.now() - lastActivity > QUIET_MS ? resolve() : setTimeout(check, 200));
-    setTimeout(check, 150);
+    const check = () => (current === null && performance.now() - lastActivity > QUIET_MS && performance.now() > holdUntil ? resolve() : setTimeout(check, 200));
+    setTimeout(check, hurry ? 0 : 150);
   });
 self.addEventListener("message", (event: MessageEvent<ShutterMessage>) => {
   const message = event.data;
@@ -38,7 +45,13 @@ self.addEventListener("message", (event: MessageEvent<ShutterMessage>) => {
   else if (message.type === "stop") {
     current?.stop();
     current = null;
-  } else if (message.type === "activity") lastActivity = performance.now();
+  } else if (message.type === "activity") {
+    lastActivity = performance.now();
+    hurry = false;
+  } else if (message.type === "hold") {
+    holdUntil = performance.now() + message.ms;
+    hurry = false;
+  } else if (message.type === "hurry") hurry = true;
   else if (message.type === "warm") {
     // The page hears once every effect is ready (the intro gate waits for it).
     warming ??= warmFx(message.size, quietTurn)

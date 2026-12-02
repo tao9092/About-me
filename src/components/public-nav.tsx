@@ -5,6 +5,7 @@ import { ArrowUpRight, KeyRound, Menu, Moon, Sun, Volume2, VolumeX, X } from "lu
 import { type CSSProperties, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { type ShutterVariant, shutterKicker, useRouteTransition } from "@/components/route-transition";
 import { setSoundEnabled, soundEnabled, subscribeSound } from "@/components/route-sfx";
+import { keepPageOnBeat } from "@/components/ambient-pace";
 // Each destination opens with its own page transition.
 const links: [label: string, href: string, shutter: ShutterVariant][] = [
   ["Home", "/", "vinyl"],
@@ -37,6 +38,8 @@ export function PublicNav() {
 
   // While the phone menu is open the page stays put underneath, Esc closes it,
   // and keyboard focus stays within the bar and the menu.
+  // On a phone, the pages' ambient loops keep a shared beat (ambient-pace.ts).
+  useEffect(() => keepPageOnBeat(), []);
   useEffect(() => {
     if (!open) return;
     const root = document.documentElement;

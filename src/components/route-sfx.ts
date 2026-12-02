@@ -8,10 +8,11 @@
 // its scene also plays on quietly as a loop (setAmbience), sinking beneath the
 // shutters. Visitors can switch it all off in the nav (setSoundEnabled).
 import type { FxName } from "@/components/route-fx";
+import { pacedDevice } from "@/components/ambient-pace";
 
 type Room = "hall" | "space";
 type Rig = {
-  ctx: AudioContext;
+  ctx: BaseAudioContext; // the live one's, or an offline render's (renderOpening)
   out: GainNode;
   rooms: Record<Room, GainNode>; // sends into each reverb
   reverbs: Record<Room, ConvolverNode>;
@@ -38,6 +39,7 @@ type Voice = {
   into?: Hold;
   to?: AudioNode; // instead of the hold's bus or the main out
 };
+type LiveRig = Rig & { ctx: AudioContext };
 export type Score = { reveal: () => void; end: () => void };
 
 const KEY = "sfx";
@@ -60,7 +62,21 @@ export function setSoundEnabled(on: boolean) {
   if (!on) playing?.end();
   if (rig) rig.out.gain.setTargetAtTime(on ? LEVEL : 0, rig.ctx.currentTime, 0.05);
   syncAmbience();
+  sleepWhenMuted();
   listeners.forEach((listener) => listener());
+}
+let sleeping = 0;
+/** With sound off, the context is suspended once the ambience has faded out
+ * (fadeAmbience), so the page's sound costs nothing at all: muted, it only went
+ * silent while every voice and reverb went on being computed. Whatever turns
+ * sound back on resumes it (syncAmbience, playShutterSound, playOpening). */
+function sleepWhenMuted() {
+  window.clearTimeout(sleeping);
+  if (!rig || soundEnabled()) return;
+  const live = rig;
+  sleeping = window.setTimeout(() => {
+    if (!soundEnabled()) void live.ctx.suspend();
+  }, 3000);
 }
 export function subscribeSound(listener: () => void) {
   listeners.add(listener);
@@ -73,7 +89,7 @@ const pick = <T,>(list: readonly T[]) => list[Math.floor(Math.random() * list.le
 const note = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 
 // ── The rig: one audio context with its buffers, made once ───────────────────
-let rig: Rig | null = null;
+let rig: LiveRig | null = null;
 let playing: Score | null = null;
 
 /** Makes the audio rig ahead of the first shutter (on the visitor's first tap),
@@ -83,20 +99,31 @@ export function primeSound() {
   void prepareSound();
 }
 let preparing: Promise<void> | null = null;
-/** Builds the rig, its rooms and the crackle, one step per idle moment, and
- * resolves once all are made. Safe before the visitor's first tap: the context
- * starts suspended and the opening's tap resumes it (playOpening). The intro
- * gate runs it while it shows, so the opening's tap doesn't stall on the long
- * "space" reverb. */
+// While the home opening plays (playOpening), the rest of the rig waits for it.
+let openingUntil = 0;
+/** Builds the rig, its rooms and the crackle, one step per idle moment. Safe
+ * before the visitor's first tap: the context starts suspended and the opening's
+ * tap resumes it (playOpening). Resolves once what that tap needs is made (the
+ * opening's "space" reverb and its rendered score, the home ambience's hall and
+ * hushed crackle) and what the first shutters need (the range's open air, the
+ * record's crackle), all of which the intro gate waits for: made after the
+ * opening instead, they stalled the page just as the visitor began to scroll.
+ * Should Enter come first (the gate's time limit), what is left waits until the
+ * opening is over. */
 export function prepareSound(): Promise<void> {
   if (!soundEnabled() || !getRig()) return Promise.resolve();
   preparing ??= new Promise<void>((resolve) => {
-    const steps = [() => room("space"), () => room("hall"), () => openAir(), () => crackle()];
+    // The opening is rendered off the audio thread meanwhile (renderOpening).
+    const steps = [() => room("space"), renderOpening, () => room("hall"), () => hush(), () => openAir(), () => crackle(), () => void (opening ?? Promise.resolve()).then(() => resolve())];
     const idle = window.requestIdleCallback ?? ((callback: () => void) => window.setTimeout(callback, 60));
     const next = () => {
+      const wait = openingUntil - performance.now();
+      if (wait > 0) {
+        window.setTimeout(() => idle(next), wait);
+        return;
+      }
       steps.shift()?.();
       if (steps.length) idle(next);
-      else resolve();
     };
     idle(next);
   });
@@ -164,17 +191,21 @@ function openAir() {
   }
   return rig.range;
 }
-function getRig(): Rig | null {
+function getRig(): LiveRig | null {
   if (rig) return rig;
   const Context = window.AudioContext ?? (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Context) return null;
   // 48 kHz whatever the sound card runs at (it may be 96 kHz, doubling the work;
   // the browser resamples), with a roomier buffer than the low-latency default:
   // long reverbs at 96 kHz in small buffers leave the card starved, heard as
-  // stutter. Older browsers that refuse the options get the defaults.
+  // stutter. About 50 ms of it, and on a phone 100 ms ("playback" gave one 21
+  // ms, which a shutter's score over two crossfading ambiences overran a few
+  // dozen times a turn, heard as crackle, and 50 ms still a few times); the
+  // same sound, a few hundredths of a second later. Older browsers that refuse
+  // the options get the defaults.
   let ctx: AudioContext;
   try {
-    ctx = new Context({ sampleRate: 48000, latencyHint: "playback" });
+    ctx = new Context({ sampleRate: 48000, latencyHint: pacedDevice() ? 0.1 : 0.05 });
   } catch {
     ctx = new Context();
   }
@@ -188,6 +219,11 @@ function getRig(): Rig | null {
   const out = ctx.createGain();
   out.gain.value = soundEnabled() ? LEVEL : 0;
   out.connect(limiter);
+  rig = { ...rigOn(ctx, out, whiteNoise(ctx), pinkNoise(ctx)), ctx };
+  return rig;
+}
+/** The rooms and buffers every score plays through, on ctx, ending in out. */
+function rigOn(ctx: BaseAudioContext, out: GainNode, noise: AudioBuffer, pink: AudioBuffer): Rig {
   const rooms = {} as Record<Room, GainNode>;
   const reverbs = {} as Record<Room, ConvolverNode>;
   for (const name of ["hall", "space"] as const) {
@@ -195,8 +231,7 @@ function getRig(): Rig | null {
     rooms[name] = ctx.createGain();
     rooms[name].connect(reverbs[name]).connect(out);
   }
-  rig = { ctx, out, rooms, reverbs, noise: whiteNoise(ctx), pink: pinkNoise(ctx), crackle: null, hush: null, range: null };
-  return rig;
+  return { ctx, out, rooms, reverbs, noise, pink, crackle: null, hush: null, range: null };
 }
 
 function whiteNoise(ctx: BaseAudioContext) {
@@ -1368,6 +1403,9 @@ function duckAmbience() {
 }
 
 // ── The opening: the home hero's curtain, scored ─────────────────────────────
+/** How long the home opening runs (fixes.css, hero-intro: the sheen ends at
+ * 3.4s): work that would take the GPU or the main thread waits this long. */
+export const OPENING_MS = 3600;
 /** The sound of the home page's opening, timed to its CSS (fixes.css,
  * hero-intro) from the moment it starts: a line of light sweeping across the
  * dark, the curtain parting with a deep boom and light blooming through, a
@@ -1376,70 +1414,116 @@ function duckAmbience() {
  * glassy sheen over the name. The page's ambience follows. Call from the click
  * that starts it (IntroGate); it also lets the ambience start. */
 export function playOpening() {
+  openingUntil = performance.now() + OPENING_MS;
   const r = soundEnabled() ? getRig() : null;
   if (r) {
     void r.ctx.resume();
-    room("space");
+    window.clearTimeout(sleeping);
     const t = r.ctx.currentTime + 0.03;
     introUntil = t + 3;
     fadeAmbience(0.05); // a first tap may have just started it; it comes in after
-    // The line: 0.1s to 0.73s, left to right, its flare dying on the far side.
-    const across = r.ctx.createStereoPanner();
-    across.pan.setValueAtTime(-0.9, t + 0.1);
-    across.pan.linearRampToValueAtTime(0.9, t + 0.73);
-    across.connect(r.out);
-    noise(r, { at: t + 0.1, length: 0.75, gain: 0.08, attack: 0.45, filter: "bandpass", freq: 1200, sweep: 5000, q: 1.5, to: across, reverb: 0.3, room: "space" });
-    tone(r, { at: t + 0.1, length: 0.72, gain: 0.025, attack: 0.4, wave: "triangle", freq: 700, glide: 2100, lowpass: 4000, to: across });
-    tone(r, { at: t + 0.73, length: 1.6, gain: 0.018, attack: 0.01, freq: note(93), pan: 0.8, reverb: 0.6, room: "space" });
-    tone(r, { at: t, length: 0.8, gain: 0.05, attack: 0.65, freq: 55 }); // the dark tightening
-    // The curtain parts (0.7s to 1.45s): a deep boom, air rushing through the
-    // gap and the light blooming as a wide D major chord.
-    tone(r, { at: t + 0.7, length: 1, gain: 0.26, attack: 0.004, freq: 90, glide: 38 });
-    noise(r, { at: t + 0.7, length: 0.5, gain: 0.1, attack: 0.003, filter: "lowpass", freq: 200 });
-    noise(r, { at: t + 0.66, length: 1.1, gain: 0.09, attack: 0.5, filter: "bandpass", freq: 250, sweep: 2600, q: 0.7, pink: true, reverb: 0.5, room: "space" });
-    tone(r, { at: t + 0.75, length: 4, gain: 0.045, attack: 0.3, freq: note(38) });
-    for (const midi of [62, 66, 69, 73, 76]) {
-      for (const detune of [-5, 5]) {
-        tone(r, { at: t + 0.75, length: 4.5, gain: 0.011, attack: 0.7, hold: 0.6, wave: "triangle", freq: note(midi), detune, lowpass: 2600, pan: detune / 10, reverb: 0.7, room: "space" });
-      }
+    if (openingBuffer) {
+      // Rendered ahead (renderOpening): one buffer to play, where the live score
+      // was some hundred voices and the long reverb for a phone to compute while
+      // the opening's picture also needed it.
+      const take = r.ctx.createBufferSource();
+      take.buffer = openingBuffer;
+      take.connect(r.out);
+      take.start(t);
+      openingBuffer = null;
+    } else {
+      room("space");
+      scoreOpening(r, t);
     }
-    // The name, letter by letter (0.95s, 0.09s apart), out of a split of colour.
-    [78, 81, 86].forEach((midi, index) => {
-      const at = t + 0.95 + index * 0.09;
-      tone(r, { at, length: 1.3, gain: 0.03, attack: 0.004, freq: note(midi), pan: (index - 1) * 0.3, reverb: 0.5, room: "space" });
-      noise(r, { at, length: 0.04, gain: 0.025, attack: 0.001, filter: "highpass", freq: 5000, pan: index % 2 ? 0.5 : -0.5 });
-    });
-    // The rings drawn round (1.2s and 1.35s), each a whisper circling the sphere.
-    for (const [at, length, from] of [[1.2, 1.1, -0.7], [1.35, 1.3, 0.7]]) {
-      const round = r.ctx.createStereoPanner();
-      round.pan.setValueAtTime(from, t + at);
-      round.pan.linearRampToValueAtTime(-from, t + at + length);
-      round.connect(r.out);
-      noise(r, { at: t + at, length, gain: 0.018, attack: length * 0.5, filter: "bandpass", freq: 1500, sweep: 4500, q: 8, to: round, reverb: 0.4, room: "space" });
-    }
-    // The sphere gathering (0.7s to 2.1s): sparks closing in from all round,
-    // faster and nearer the centre, over a rising rush.
-    for (let k = 0; k < 40; k += 1) {
-      const progress = k / 40;
-      tone(r, { at: t + 0.7 + 1.4 * progress ** 0.7, length: 0.12, gain: 0.004 + 0.008 * progress, attack: 0.002, freq: rand(2500, 7000), pan: rand(-1, 1) * (1 - progress), reverb: 0.3, room: "space" });
-    }
-    noise(r, { at: t + 1, length: 1.1, gain: 0.05, attack: 1, filter: "bandpass", freq: 400, sweep: 3000, q: 0.9, pink: true });
-    // Two shockwaves (2.05s, 2.22s), the formed sphere ringing out.
-    for (const [at, gain] of [[2.05, 0.18], [2.22, 0.11]]) {
-      tone(r, { at: t + at, length: 1.2, gain, attack: 0.004, freq: 70, glide: 40 });
-      noise(r, { at: t + at, length: 1.2, gain: gain * 0.35, attack: 0.01, filter: "bandpass", freq: 900, sweep: 220, q: 0.8, pink: true, reverb: 0.6, room: "space" });
-    }
-    for (const midi of [81, 85, 88, 93]) {
-      tone(r, { at: t + 2.06, length: 3, gain: 0.014, attack: 0.02, freq: note(midi), detune: rand(-4, 4), pan: rand(-0.5, 0.5), reverb: 0.8, room: "space" });
-    }
-    // The sheen across the name (2.2s to 3.4s).
-    const sheen = r.ctx.createStereoPanner();
-    sheen.pan.setValueAtTime(-0.6, t + 2.2);
-    sheen.pan.linearRampToValueAtTime(0.6, t + 3.4);
-    sheen.connect(r.out);
-    noise(r, { at: t + 2.2, length: 1.2, gain: 0.02, attack: 0.5, filter: "bandpass", freq: 3000, sweep: 8000, q: 10, to: sheen, reverb: 0.5, room: "space" });
-    tone(r, { at: t + 2.3, length: 1.4, gain: 0.008, attack: 0.3, freq: note(98), to: sheen });
   }
   unlockAmbience();
   syncAmbience();
+}
+// The opening's score, rendered (renderOpening) and waiting to be played.
+let opening: Promise<void> | null = null;
+let openingBuffer: AudioBuffer | null = null;
+// The score's last voice ends at 5.3s; the space reverb's tail runs 5.5s more.
+const OPENING_SECONDS = 11;
+/** Renders the opening's score into a buffer, on an offline context at the live
+ * one's rate through the same rooms (the space reverb's response is shared):
+ * the same sound, made while the intro gate waits instead of live under the
+ * opening. It is mixed before the live rig's level and limiter, which it then
+ * plays through as the live score did. */
+function renderOpening() {
+  if (opening || !rig || typeof OfflineAudioContext === "undefined") return;
+  const live = rig;
+  const space = room("space");
+  opening = (async () => {
+    try {
+      const rate = live.ctx.sampleRate;
+      const offline = new OfflineAudioContext(2, Math.ceil(rate * OPENING_SECONDS), rate);
+      const out = offline.createGain();
+      out.connect(offline.destination);
+      const r = rigOn(offline, out, live.noise, live.pink);
+      r.reverbs.space.buffer = space;
+      scoreOpening(r, 0);
+      openingBuffer = await offline.startRendering();
+    } catch {
+      openingBuffer = null; // the score plays live instead
+    }
+  })();
+}
+/** The opening's score from time t, on r (playOpening). */
+function scoreOpening(r: Rig, t: number) {
+  // The line: 0.1s to 0.73s, left to right, its flare dying on the far side.
+  const across = r.ctx.createStereoPanner();
+  across.pan.setValueAtTime(-0.9, t + 0.1);
+  across.pan.linearRampToValueAtTime(0.9, t + 0.73);
+  across.connect(r.out);
+  noise(r, { at: t + 0.1, length: 0.75, gain: 0.08, attack: 0.45, filter: "bandpass", freq: 1200, sweep: 5000, q: 1.5, to: across, reverb: 0.3, room: "space" });
+  tone(r, { at: t + 0.1, length: 0.72, gain: 0.025, attack: 0.4, wave: "triangle", freq: 700, glide: 2100, lowpass: 4000, to: across });
+  tone(r, { at: t + 0.73, length: 1.6, gain: 0.018, attack: 0.01, freq: note(93), pan: 0.8, reverb: 0.6, room: "space" });
+  tone(r, { at: t, length: 0.8, gain: 0.05, attack: 0.65, freq: 55 }); // the dark tightening
+  // The curtain parts (0.7s to 1.45s): a deep boom, air rushing through the
+  // gap and the light blooming as a wide D major chord.
+  tone(r, { at: t + 0.7, length: 1, gain: 0.26, attack: 0.004, freq: 90, glide: 38 });
+  noise(r, { at: t + 0.7, length: 0.5, gain: 0.1, attack: 0.003, filter: "lowpass", freq: 200 });
+  noise(r, { at: t + 0.66, length: 1.1, gain: 0.09, attack: 0.5, filter: "bandpass", freq: 250, sweep: 2600, q: 0.7, pink: true, reverb: 0.5, room: "space" });
+  tone(r, { at: t + 0.75, length: 4, gain: 0.045, attack: 0.3, freq: note(38) });
+  for (const midi of [62, 66, 69, 73, 76]) {
+    for (const detune of [-5, 5]) {
+      tone(r, { at: t + 0.75, length: 4.5, gain: 0.011, attack: 0.7, hold: 0.6, wave: "triangle", freq: note(midi), detune, lowpass: 2600, pan: detune / 10, reverb: 0.7, room: "space" });
+    }
+  }
+  // The name, letter by letter (0.95s, 0.09s apart), out of a split of colour.
+  [78, 81, 86].forEach((midi, index) => {
+    const at = t + 0.95 + index * 0.09;
+    tone(r, { at, length: 1.3, gain: 0.03, attack: 0.004, freq: note(midi), pan: (index - 1) * 0.3, reverb: 0.5, room: "space" });
+    noise(r, { at, length: 0.04, gain: 0.025, attack: 0.001, filter: "highpass", freq: 5000, pan: index % 2 ? 0.5 : -0.5 });
+  });
+  // The rings drawn round (1.2s and 1.35s), each a whisper circling the sphere.
+  for (const [at, length, from] of [[1.2, 1.1, -0.7], [1.35, 1.3, 0.7]]) {
+    const round = r.ctx.createStereoPanner();
+    round.pan.setValueAtTime(from, t + at);
+    round.pan.linearRampToValueAtTime(-from, t + at + length);
+    round.connect(r.out);
+    noise(r, { at: t + at, length, gain: 0.018, attack: length * 0.5, filter: "bandpass", freq: 1500, sweep: 4500, q: 8, to: round, reverb: 0.4, room: "space" });
+  }
+  // The sphere gathering (0.7s to 2.1s): sparks closing in from all round,
+  // faster and nearer the centre, over a rising rush.
+  for (let k = 0; k < 40; k += 1) {
+    const progress = k / 40;
+    tone(r, { at: t + 0.7 + 1.4 * progress ** 0.7, length: 0.12, gain: 0.004 + 0.008 * progress, attack: 0.002, freq: rand(2500, 7000), pan: rand(-1, 1) * (1 - progress), reverb: 0.3, room: "space" });
+  }
+  noise(r, { at: t + 1, length: 1.1, gain: 0.05, attack: 1, filter: "bandpass", freq: 400, sweep: 3000, q: 0.9, pink: true });
+  // Two shockwaves (2.05s, 2.22s), the formed sphere ringing out.
+  for (const [at, gain] of [[2.05, 0.18], [2.22, 0.11]]) {
+    tone(r, { at: t + at, length: 1.2, gain, attack: 0.004, freq: 70, glide: 40 });
+    noise(r, { at: t + at, length: 1.2, gain: gain * 0.35, attack: 0.01, filter: "bandpass", freq: 900, sweep: 220, q: 0.8, pink: true, reverb: 0.6, room: "space" });
+  }
+  for (const midi of [81, 85, 88, 93]) {
+    tone(r, { at: t + 2.06, length: 3, gain: 0.014, attack: 0.02, freq: note(midi), detune: rand(-4, 4), pan: rand(-0.5, 0.5), reverb: 0.8, room: "space" });
+  }
+  // The sheen across the name (2.2s to 3.4s).
+  const sheen = r.ctx.createStereoPanner();
+  sheen.pan.setValueAtTime(-0.6, t + 2.2);
+  sheen.pan.linearRampToValueAtTime(0.6, t + 3.4);
+  sheen.connect(r.out);
+  noise(r, { at: t + 2.2, length: 1.2, gain: 0.02, attack: 0.5, filter: "bandpass", freq: 3000, sweep: 8000, q: 10, to: sheen, reverb: 0.5, room: "space" });
+  tone(r, { at: t + 2.3, length: 1.4, gain: 0.008, attack: 0.3, freq: note(98), to: sheen });
 }

@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { labBoardOn } from "@/components/lab-board";
 import type { BoardSize, ChipPlace } from "@/components/lab-board-engine";
+import { pacedDevice } from "@/components/ambient-pace";
 
 // A project's board on the Projects page: a chip carrying the project's initials,
 // copper traces fanning out from its pins to vias and the edges, and signals
@@ -28,7 +29,7 @@ export function CircuitArt({ slug, label, color, locked = false, chip = {} }: { 
     const mono = `${getComputedStyle(document.documentElement).getPropertyValue("--font-geist-mono").trim() || "ui-monospace"}, ui-monospace, monospace`;
     const size = (): BoardSize => {
       const rect = canvas.getBoundingClientRect();
-      return { w: Math.max(1, Math.round(rect.width)), h: Math.max(1, Math.round(rect.height)), dpr: Math.min(window.devicePixelRatio || 1, 2) };
+      return { w: Math.max(1, Math.round(rect.width)), h: Math.max(1, Math.round(rect.height)), dpr: Math.min(window.devicePixelRatio || 1, 2), paced: pacedDevice() };
     };
     const place = { x: chipX, y: chipY, max: chipMax };
     const board = labBoardOn(canvas, {

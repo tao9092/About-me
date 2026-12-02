@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent } from "react";
 import { ArrowUpRight, BadgeCheck } from "lucide-react";
+import { BEAT_MS, onBeat, pacedDevice } from "@/components/ambient-pace";
 
 // The certificates in orbit round a backlit Saturn: each rides the tilted ring
 // plane, nearer and brighter at the front, passing behind the planet at the
@@ -72,7 +73,12 @@ export function OrbitCarousel({ items }: { items: Credential[] }) {
     const m = motion.current;
     if (reduce) m.velocity = 0;
     const cards = cardRefs.current.slice(0, n);
-    const TURN = (TAU / DRIFT) * 1000; // ms for one turn at the drifting pace
+    // On a phone the ring keeps the pages' beat (ambient-pace.ts): a turn of
+    // whole beats, a whole number of them from card to card, so the cards all
+    // step together, on the beat (a step moves a card about half a pixel).
+    const paced = pacedDevice();
+    const beats = paced ? Math.round((TAU / DRIFT) * 1000 / BEAT_MS / n) * n : 0;
+    const TURN = paced ? beats * BEAT_MS : (TAU / DRIFT) * 1000; // ms for one turn at the drifting pace
     const angle = (i: number) => (i * TAU) / n;
     const wrap = (value: number, span: number) => ((value % span) + span) % span;
     let rx = 0;
@@ -97,7 +103,7 @@ export function OrbitCarousel({ items }: { items: Credential[] }) {
       });
     measure();
     const frames = keyframes();
-    const loops = cards.map((card) => card?.animate(frames, { duration: TURN, iterations: Infinity, easing: "linear", fill: "both" }) ?? null);
+    const loops = cards.map((card) => card?.animate(frames, { duration: TURN, iterations: Infinity, easing: paced ? `steps(${beats})` : "linear", fill: "both" }) ?? null);
     loops.forEach((loop) => loop?.pause());
     const lead = loops.find((loop) => loop !== null) ?? null;
 
@@ -165,9 +171,16 @@ export function OrbitCarousel({ items }: { items: Credential[] }) {
     };
     const drift = () => {
       if (!lead) return;
+      if (paced) m.spin = Math.round(m.spin / (TAU / beats)) * (TAU / beats); // on a step
       setSpin(m.spin);
       playing = { spin: m.spin, time: Number(lead.currentTime) };
-      loops.forEach((loop) => loop?.play());
+      if (paced) {
+        // Each set going from the next beat, so its steps fall on the beat.
+        const at = onBeat(Number(document.timeline.currentTime) + BEAT_MS / 2);
+        loops.forEach((loop) => {
+          if (loop) loop.startTime = at - Number(loop.currentTime);
+        });
+      } else loops.forEach((loop) => loop?.play());
       restackLater();
     };
     const hold = () => {

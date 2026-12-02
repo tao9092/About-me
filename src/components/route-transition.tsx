@@ -83,8 +83,9 @@ let warmed: Promise<void> | null = null;
 /** Has the worker build every effect's sprites and shaders ahead of the first
  * shutter; resolves once it has (at once where shutters draw on the main thread,
  * which has nothing to warm ahead). The page asks a moment after it settles; the
- * home page's intro gate asks at once, as it waits while the gate shows. */
-export function warmShutters(): Promise<void> {
+ * home page's intro gate asks at once, with hurry (nothing else runs while it
+ * shows, so the worker needn't pause between effects), and waits for it. */
+export function warmShutters(hurry = false): Promise<void> {
   const worker = getShutterWorker();
   if (!worker) return Promise.resolve();
   warmed ??= new Promise<void>((resolve) => {
@@ -98,7 +99,12 @@ export function warmShutters(): Promise<void> {
     worker.addEventListener("error", done);
     post(worker, { type: "warm", size: shutterSize() });
   });
+  if (hurry) post(worker, { type: "hurry" });
   return warmed;
+}
+/** Pauses the shutters' warming for ms (the home opening is playing). */
+export function holdShutterWarm(ms: number) {
+  if (shutterWorker) post(shutterWorker, { type: "hold", ms });
 }
 // A canvas hands over its drawing only once; React's dev double-mount reuses it.
 const handedOver = new WeakSet<HTMLCanvasElement>();

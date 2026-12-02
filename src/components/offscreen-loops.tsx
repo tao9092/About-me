@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { keepBeat, pacedDevice } from "@/components/ambient-pace";
 
 // Looping CSS animations keep ticking while their element is off screen, and any
 // the browser declines to run on the compositor (it declines the ones it judges
@@ -18,6 +19,7 @@ export function OffscreenLoops() {
     const loops = new Map<Element, Set<CSSAnimation>>();
     const offscreen = new WeakSet<Element>();
     const paused = new WeakSet<Animation>(); // only the ones paused here are resumed
+    const paced = pacedDevice();
 
     const hold = (animation: CSSAnimation) => {
       if (animation.playState !== "running") return;
@@ -28,6 +30,7 @@ export function OffscreenLoops() {
       if (!paused.has(animation)) return;
       paused.delete(animation);
       animation.play();
+      if (paced) keepBeat(animation); // back on the beat (ambient-pace.ts)
     };
 
     const observer = new IntersectionObserver(

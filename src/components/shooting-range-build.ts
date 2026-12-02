@@ -372,6 +372,11 @@ export async function buildRange(canvas: HTMLCanvasElement, io: RangeIO) {
     powerPreference: "high-performance",
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+  // Checking each new program for errors reads its logs, which makes the page
+  // wait for the GPU to finish compiling it there and then (on a phone a
+  // quarter of a second as the range first came into view, mid-scroll). The
+  // shaders are three's own and known good; the picture is the same.
+  renderer.debug.checkShaderErrors = false;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1;
@@ -869,7 +874,8 @@ export async function buildRange(canvas: HTMLCanvasElement, io: RangeIO) {
   // Every shader starts compiling now, off the main thread where the browser
   // can (KHR_parallel_shader_compile), and the range draws nothing until they
   // are ready, so its first frame doesn't stall the page waiting on the GPU.
-  await shadersReady(new Set([...renderer.compile(scene, camera), ...renderer.compile(viewScene, viewCamera)]));
+  await shadersReady(new Set([...(await compileGently(scene, camera)), ...(await compileGently(viewScene, viewCamera))]));
+  await shadowsGently(scene, camera);
   if (io.disposed()) return;
 
   // Shooting state.
@@ -1394,9 +1400,14 @@ export async function buildRange(canvas: HTMLCanvasElement, io: RangeIO) {
   canvas.addEventListener("keydown", handleKeyDown);
   document.addEventListener("pointerlockchange", handleLockChange);
 
+  let sized = "";
   const resize = () => {
     const width = canvas.clientWidth;
     const height = Math.max(canvas.clientHeight, 1);
+    // The observer's first call repeats the size just set, and setting it again
+    // remakes the drawing buffer all the same (some 80 ms on a phone).
+    if (`${width}x${height}` === sized) return;
+    sized = `${width}x${height}`;
     renderer.setSize(width, height, false);
     const aspect = width / height;
     baseFov = aspect < 1 ? 70 : 58;
@@ -1549,9 +1560,99 @@ export async function buildRange(canvas: HTMLCanvasElement, io: RangeIO) {
   );
   lockObserver.observe(canvas);
 
+  // Compiles every program scene's materials need (as renderer.compile does).
+  // Where the browser can't compile them in the background
+  // (KHR_parallel_shader_compile, missing on many phones), isReady() can't tell
+  // whether they're done, and the range's first frame waited on all of them at
+  // once: some 190 ms on an Adreno phone, mid-scroll. There each object's
+  // programs are made in turn, and first touched only once the GPU has got
+  // through them (gpuCaughtUp), so the page needn't wait on it: the same
+  // programs, made in the background.
+  async function compileGently(scene: THREE.Scene, camera: THREE.Camera) {
+    if (!renderer.extensions.has("KHR_parallel_shader_compile")) {
+      const parts: THREE.Object3D[] = [];
+      scene.traverse((object) => {
+        if (!(object as THREE.Mesh).material) return;
+        // compile(part, camera, scene) also counts the part's own lights, which
+        // the scene's already include, and would make programs for twice as many.
+        let lit = false;
+        object.traverse((child) => {
+          if ((child as THREE.Light).isLight) lit = true;
+        });
+        if (!lit) parts.push(object);
+      });
+      const made = new Set<THREE.Material>();
+      for (const part of parts) {
+        if (io.disposed()) break;
+        const fresh = [...renderer.compile(part, camera, scene)].filter((material) => !made.has(material));
+        if (!fresh.length) continue;
+        fresh.forEach((material) => made.add(material));
+        await gpuCaughtUp();
+        fresh.forEach(touch);
+      }
+    }
+    return renderer.compile(scene, camera);
+  }
+
+  // Likewise the shadow pass's depth programs (three's own materials, which
+  // renderer.compile can't reach, some 50 ms of the range's first frame): the
+  // shadow map is drawn ahead one object at a time, each new program waited for
+  // as it's made. The first frame draws the shadow map afresh all the same.
+  async function shadowsGently(scene: THREE.Scene, camera: THREE.Camera) {
+    if (renderer.extensions.has("KHR_parallel_shader_compile") || !renderer.shadowMap.enabled) return;
+    const lights: THREE.Light[] = [];
+    const parts: THREE.Object3D[] = [];
+    scene.traverseVisible((object) => {
+      if ((object as THREE.Light).isLight && object.castShadow) lights.push(object as THREE.Light);
+      if ((object as THREE.Mesh).material && object.castShadow) parts.push(object);
+    });
+    if (!lights.length) return;
+    scene.updateMatrixWorld();
+    // The depth programs depend on the scene's lights, which compile sets up.
+    renderer.compile(scene, camera);
+    for (const part of parts) {
+      if (io.disposed()) return;
+      const made = renderer.info.programs?.length;
+      // The pass only walks what it is given (renderObject), not a whole scene.
+      renderer.shadowMap.render(lights, part as THREE.Scene, camera);
+      if (renderer.info.programs?.length !== made) await nextStep();
+    }
+  }
+
+  // A material's program, read as its first use would (which waits for it).
+  function touch(material: THREE.Material) {
+    const state = renderer.properties.get(material) as { currentProgram?: { getUniforms(): unknown } };
+    state.currentProgram?.getUniforms();
+  }
+
+  // Resolves, without blocking, once the GPU has got through every command sent
+  // so far (a fence), compiling included; at most a couple of seconds.
+  // (Hoisted: the environment's shaders use it before this line runs.)
+  function gpuCaughtUp() {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const since = performance.now();
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        if (!fence || io.disposed() || performance.now() - since > 2000 || gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED) {
+          if (fence) gl.deleteSync(fence);
+          resolve();
+        } else window.setTimeout(check, 16);
+      };
+      window.setTimeout(check, 16);
+    });
+  }
+
   // Resolves once every material's program has finished compiling, checking
   // without blocking; gives up quietly if the range is torn down meanwhile.
-  function shadersReady(materials: Set<THREE.Material>) {
+  async function shadersReady(materials: Set<THREE.Material>) {
+    if (!renderer.extensions.has("KHR_parallel_shader_compile")) {
+      // isReady() can't tell here (compileGently).
+      await gpuCaughtUp();
+      if (!io.disposed()) materials.forEach(touch);
+      return;
+    }
     return new Promise<void>((resolve) => {
       const check = () => {
         if (io.disposed()) return resolve();

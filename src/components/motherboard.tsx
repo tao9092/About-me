@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { labBoardOn } from "@/components/lab-board";
 import type { BoardSize, Chip } from "@/components/lab-board-engine";
+import { pacedDevice } from "@/components/ambient-pace";
 
 // The Projects page's hero: one board carrying every project's chip, wired
 // together with buses and fanning out to the edges, signals running along the
@@ -27,7 +28,7 @@ export function Motherboard({ chips }: { chips: Chip[] }) {
     const mono = `${getComputedStyle(document.documentElement).getPropertyValue("--font-geist-mono").trim() || "ui-monospace"}, ui-monospace, monospace`;
     const size = (): BoardSize => {
       const rect = canvas.getBoundingClientRect();
-      return { w: Math.max(1, Math.round(rect.width)), h: Math.max(1, Math.round(rect.height)), dpr: Math.min(window.devicePixelRatio || 1, 2) };
+      return { w: Math.max(1, Math.round(rect.width)), h: Math.max(1, Math.round(rect.height)), dpr: Math.min(window.devicePixelRatio || 1, 2), paced: pacedDevice() };
     };
     const board = labBoardOn(canvas, { kind: "motherboard", options: { chips, mono, reduce, size: size() } });
     void document.fonts.ready.then(() => board.rebuild());

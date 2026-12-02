@@ -6,7 +6,10 @@
 // the motherboard's glow) over it. A board rests while off screen, and holds
 // still for reduced motion.
 
-export type BoardSize = { w: number; h: number; dpr: number };
+import { beatOf } from "@/components/ambient-pace";
+
+/** paced: a phone, where the boards keep the pages' 30 Hz beat (ambient-pace.ts). */
+export type BoardSize = { w: number; h: number; dpr: number; paced?: boolean };
 export type Chip = { slug: string; label: string; color: string; locked: boolean };
 /** Where the chip sits ({x, y} as fractions of the panel) and its largest width. */
 export type ChipPlace = { x?: number; y?: number; max?: number };
@@ -250,7 +253,17 @@ export function runMotherboard(canvas: Canvas, { chips, mono, reduce, size }: Mo
     }
   }
 
+  let beat = -1;
   const tick = (now: number) => {
+    if (view.paced) {
+      // Drawn once a beat; the time between counts on the next one.
+      const at = beatOf(now, performance.timeOrigin);
+      if (at === beat) {
+        frame = visible && !reduce ? requestAnimationFrame(tick) : 0;
+        return;
+      }
+      beat = at;
+    }
     const dt = Math.min(0.05, (now - (last || now)) / 1000);
     last = now;
     glow += ((focused >= 0 ? 1 : 0) - glow) * Math.min(1, dt * 8);
@@ -529,8 +542,18 @@ export function runCircuit(canvas: Canvas, { slug, label, color, locked, place, 
     }
   }
 
+  let beat = -1;
   function tick(now: number) {
     frame = 0;
+    if (view.paced) {
+      // Drawn once a beat (ambient-pace.ts); the time between counts on the next one.
+      const at = beatOf(now, performance.timeOrigin);
+      if (at === beat) {
+        if (visible && !reduce) frame = requestAnimationFrame(tick);
+        return;
+      }
+      beat = at;
+    }
     const dt = Math.min(0.05, (now - (last || now)) / 1000);
     last = now;
     pace += ((hovered ? 2.6 : 1) - pace) * Math.min(1, dt * 4);
