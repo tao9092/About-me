@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { holdIntro } from "@/components/intro-ready";
 
 type Star = {
   x: number;
@@ -48,6 +49,9 @@ function warmSectionShaders(section: HTMLElement) {
   let cancelled = false;
   let clone: HTMLElement | null = null;
   let idle = 0;
+  // The home page's intro gate waits for this, so it runs while the gate shows.
+  let finish = () => {};
+  holdIntro(new Promise<void>((resolve) => (finish = resolve)));
   const frames = (count: number) =>
     new Promise<void>((resolve) => {
       const step = () => {
@@ -98,14 +102,15 @@ function warmSectionShaders(section: HTMLElement) {
   const hasIdle = typeof window.requestIdleCallback === "function";
   const schedule = () => {
     idle = hasIdle
-      ? window.requestIdleCallback(() => void run(), { timeout: 2500 })
-      : window.setTimeout(() => void run(), 600);
+      ? window.requestIdleCallback(() => void run().finally(finish), { timeout: 2500 })
+      : window.setTimeout(() => void run().finally(finish), 600);
   };
   if (document.readyState === "complete") schedule();
   else window.addEventListener("load", schedule, { once: true });
 
   return () => {
     cancelled = true;
+    finish();
     window.removeEventListener("load", schedule);
     if (hasIdle) window.cancelIdleCallback(idle);
     else window.clearTimeout(idle);

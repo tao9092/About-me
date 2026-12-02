@@ -2015,18 +2015,27 @@ html:not(.dark) .capability-field-empty span {
     box-shadow:0 0 14px rgba(160,255,244,.45);
     animation:intro-gate-breathe 2.6s ease-in-out infinite;
   }
-  .intro-gate-enter span {
-    position:relative;padding:12px 26px;padding-right:calc(26px - .32em);
+  .intro-gate-enter > span {
+    grid-area:1/1;position:relative;padding:12px 26px;padding-right:calc(26px - .32em);
     background:#010e0d;border:1px solid rgba(160,255,244,.35);border-radius:999px;
-    transition:border-color .25s ease,box-shadow .25s ease,color .25s ease;
+    transition:border-color .25s ease,box-shadow .25s ease,color .25s ease,opacity .4s ease;
   }
-  .intro-gate-enter:hover span,
-  .intro-gate-enter:focus-visible span { border-color:rgba(160,255,244,.9);box-shadow:0 0 24px rgba(160,255,244,.35);color:#fff; }
+  .intro-gate-enter:hover > span,
+  .intro-gate-enter:focus-visible > span { border-color:rgba(160,255,244,.9);box-shadow:0 0 24px rgba(160,255,244,.35);color:#fff; }
   .intro-gate-enter:focus-visible { outline:none; }
+  /* While the page readies the opening (IntroGate), "Loading" breathes on the
+     line with no pill; then the pill fades in over it, as before, with the
+     quiet choice. */
+  .intro-gate .intro-gate-enter > .intro-gate-loading { color:var(--silver);border-color:transparent;box-shadow:none; }
+  .intro-gate[data-loading] .intro-gate-enter { cursor:progress; }
+  .intro-gate[data-loading] .intro-gate-enter > span:not(.intro-gate-loading),
+  .intro-gate:not([data-loading]) .intro-gate-loading { opacity:0; }
+  .intro-gate[data-loading] .intro-gate-loading { animation:intro-gate-breathe 1.6s ease-in-out infinite; }
   .intro-gate-quiet {
     color:var(--silver);font-size:10px;text-transform:uppercase;letter-spacing:.13em;opacity:.7;
-    border-bottom:1px solid transparent;animation:intro-fade 1.2s ease .5s both;
+    border-bottom:1px solid transparent;animation:intro-fade .8s ease .25s both;
   }
+  .intro-gate[data-loading] .intro-gate-quiet { visibility:hidden;animation:none; }
   .intro-gate-quiet:hover,
   .intro-gate-quiet:focus-visible { opacity:1;border-bottom-color:currentColor; }
 }

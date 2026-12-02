@@ -80,14 +80,27 @@ let playing: Score | null = null;
  * then builds its rooms and the record's crackle one at a time while the page is
  * idle, so none of it holds up the click that starts a shutter. */
 export function primeSound() {
-  if (!soundEnabled() || !getRig()) return;
-  const steps = [() => room("hall"), () => openAir(), () => room("space"), () => crackle()];
-  const idle = window.requestIdleCallback ?? ((callback: () => void) => window.setTimeout(callback, 60));
-  const next = () => {
-    steps.shift()?.();
-    if (steps.length) idle(next);
-  };
-  idle(next);
+  void prepareSound();
+}
+let preparing: Promise<void> | null = null;
+/** Builds the rig, its rooms and the crackle, one step per idle moment, and
+ * resolves once all are made. Safe before the visitor's first tap: the context
+ * starts suspended and the opening's tap resumes it (playOpening). The intro
+ * gate runs it while it shows, so the opening's tap doesn't stall on the long
+ * "space" reverb. */
+export function prepareSound(): Promise<void> {
+  if (!soundEnabled() || !getRig()) return Promise.resolve();
+  preparing ??= new Promise<void>((resolve) => {
+    const steps = [() => room("space"), () => room("hall"), () => openAir(), () => crackle()];
+    const idle = window.requestIdleCallback ?? ((callback: () => void) => window.setTimeout(callback, 60));
+    const next = () => {
+      steps.shift()?.();
+      if (steps.length) idle(next);
+      else resolve();
+    };
+    idle(next);
+  });
+  return preparing;
 }
 // Each room's impulse response and the crackle loop are made on first need.
 const ROOM_SHAPES: Record<Room, [seconds: number, decay: number, options: Parameters<typeof impulse>[3]]> = {

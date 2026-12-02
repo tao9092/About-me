@@ -39,5 +39,11 @@ self.addEventListener("message", (event: MessageEvent<ShutterMessage>) => {
     current?.stop();
     current = null;
   } else if (message.type === "activity") lastActivity = performance.now();
-  else if (message.type === "warm") warming ??= warmFx(message.size, quietTurn);
+  else if (message.type === "warm") {
+    // The page hears once every effect is ready (the intro gate waits for it).
+    warming ??= warmFx(message.size, quietTurn)
+      .catch(() => undefined)
+      .then(() => self.postMessage({ type: "warmed" } satisfies ShutterReply));
+  }
 });
+export type ShutterReply = { type: "warmed" };

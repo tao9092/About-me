@@ -13,7 +13,7 @@ import {
 import type { FxName } from "@/components/route-fx";
 import { runShutter, type ShutterControl, type ShutterSize } from "@/components/route-fx-runner";
 import { playShutterSound, primeSound, setAmbience, unlockAmbience, type Score } from "@/components/route-sfx";
-import type { ShutterMessage } from "@/components/route-fx-worker";
+import type { ShutterMessage, ShutterReply } from "@/components/route-fx-worker";
 import { ScrambleText } from "@/components/scramble-text";
 
 type Phase = "idle" | "cover" | "wait" | "reveal";
@@ -79,6 +79,27 @@ function getShutterWorker() {
   return shutterWorker;
 }
 const post = (worker: Worker, message: ShutterMessage, transfer: Transferable[] = []) => worker.postMessage(message, transfer);
+let warmed: Promise<void> | null = null;
+/** Has the worker build every effect's sprites and shaders ahead of the first
+ * shutter; resolves once it has (at once where shutters draw on the main thread,
+ * which has nothing to warm ahead). The page asks a moment after it settles; the
+ * home page's intro gate asks at once, as it waits while the gate shows. */
+export function warmShutters(): Promise<void> {
+  const worker = getShutterWorker();
+  if (!worker) return Promise.resolve();
+  warmed ??= new Promise<void>((resolve) => {
+    const done = (event: Event) => {
+      if (event instanceof MessageEvent && (event.data as ShutterReply | undefined)?.type !== "warmed") return;
+      worker.removeEventListener("message", done);
+      worker.removeEventListener("error", done);
+      resolve();
+    };
+    worker.addEventListener("message", done);
+    worker.addEventListener("error", done);
+    post(worker, { type: "warm", size: shutterSize() });
+  });
+  return warmed;
+}
 // A canvas hands over its drawing only once; React's dev double-mount reuses it.
 const handedOver = new WeakSet<HTMLCanvasElement>();
 
@@ -240,10 +261,7 @@ export function RouteTransitionProvider({ children }: { children: ReactNode }) {
   // or type.
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const id = window.setTimeout(() => {
-      const worker = getShutterWorker();
-      if (worker) post(worker, { type: "warm", size: shutterSize() });
-    }, 2500);
+    const id = window.setTimeout(() => void warmShutters(), 2500);
     let told = 0;
     const active = () => {
       if (!shutterWorker || performance.now() - told < 250) return;
